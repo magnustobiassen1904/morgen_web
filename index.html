@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Morgen">
+<meta name="theme-color" content="#1a1815">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="ikon.png">
+<title>Morgen</title>
+<style>
+  html,body{margin:0;background:#1a1815;background:color-mix(in oklch, #2e2b25 58%, black);color:#eee7db;font-family:"Figtree",system-ui,sans-serif;}
+  body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);}
+  #las{max-width:26em;margin:22vh auto 0;padding:0 1.5em;text-align:center;line-height:1.5;}
+  #las input{width:100%;box-sizing:border-box;font:inherit;padding:.7em;border:1px solid #645c50;border-radius:12px;background:#2e2b25;color:#eee7db;margin:.8em 0;}
+  #las button{font:inherit;padding:.6em 1.4em;border:0;border-radius:12px;background:#c67139;color:#fff;}
+  #fot{text-align:center;color:#82796a;font-size:.8em;padding:1.2em 1em 2em;}
+</style>
+</head>
+<body>
+<div id="las" hidden>
+  <p id="lastekst">Lim inn nøkkelen for å åpne.</p>
+  <input id="k" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <button id="apne">Åpne</button>
+</div>
+<div id="kort"></div>
+<div id="fot"></div>
+<script>
+// Alt innhold ligger kryptert (AES-256-GCM) i kort.bin, data.bin og bilde.bin. Nøkkelen står bare i lenka (etter #)
+// eller i denne enhetens lager – den sendes aldri til serveren. Bare lesing: ingenting skrives tilbake.
+(async () => {
+  const $ = (id) => document.getElementById(id);
+  const lager = { get: () => { try { return localStorage.getItem("morgen.k") || ""; } catch (e) { return ""; } },
+                  set: (v) => { try { localStorage.setItem("morgen.k", v); } catch (e) {} } };
+  const fraLenke = (location.hash.match(/k=([A-Za-z0-9_-]{43})/) || [])[1] || "";
+  let kStr = fraLenke || lager.get();
+  let nokkel = null, kortEl = null, bildeUrl = "", lastet = 0;
+
+  const b64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  const hent = async (navn) => {
+    const r = await fetch(navn + "?t=" + Date.now(), { cache: "no-store" });
+    if (!r.ok) return null;
+    const b = new Uint8Array(await r.arrayBuffer());
+    return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.slice(0, 12) }, nokkel, b.slice(12)));
+  };
+  const spor = (tekst) => { $("kort").hidden = true; $("fot").textContent = ""; $("las").hidden = false; if (tekst) $("lastekst").textContent = tekst; };
+
+  async function vis() {
+    const d = JSON.parse(new TextDecoder().decode(await hent("data.bin")));
+    const bilde = await hent("bilde.bin").catch(() => null);
+    if (bildeUrl) URL.revokeObjectURL(bildeUrl);
+    bildeUrl = bilde && bilde.length ? URL.createObjectURL(new Blob([bilde], { type: "image/jpeg" })) : "";
+    const prep = d.states["sensor.morgenprep"];
+    if (prep && prep.attributes && prep.attributes.minne) prep.attributes.minne.bilde = bildeUrl;
+    const nei = () => Promise.reject(new Error("bare lesing"));
+    const hass = {
+      states: d.states,
+      connection: { subscribeMessage: (cb, m) => { cb({ forecast: (d.varsel || {})[m.forecast_type] || [] }); return Promise.resolve(() => {}); } },
+      callWS: (m) => (m.type === "todo/item/list" ? Promise.resolve({ items: d.todo || [] }) : nei()),
+      callService: nei,
+    };
+    if (!kortEl) {
+      const js = new TextDecoder().decode(await hent("kort.bin"));
+      await import(URL.createObjectURL(new Blob([js], { type: "text/javascript" })));
+      kortEl = document.createElement("morgen-card");
+      kortEl.setConfig({ type: "custom:morgen-card", font_base: "fonts/" });
+      kortEl.hass = hass;
+      $("kort").append(kortEl);
+      // «Skjerm i hvile» styrer 49"-skjermen hjemme – gir ingen mening på telefonen.
+      const st = document.createElement("style"); st.textContent = '[data-act="rest"]{display:none !important;}'; kortEl.shadowRoot.append(st);
+    } else kortEl.hass = hass;
+    const t = new Date(d.bygget);
+    const p = (n) => String(n).padStart(2, "0");
+    $("fot").textContent = `Øyeblikksbilde · oppdatert ${p(t.getDate())}.${p(t.getMonth() + 1)}. kl. ${p(t.getHours())}:${p(t.getMinutes())} · bare lesing`;
+    $("las").hidden = true; $("kort").hidden = false;
+    lastet = Date.now();
+  }
+
+  async function start() {
+    if (!kStr) return spor();
+    try {
+      nokkel = await crypto.subtle.importKey("raw", b64u(kStr), "AES-GCM", false, ["decrypt"]);
+      await vis();
+      lager.set(kStr);
+    } catch (e) { console.error(e); spor(e && e.name === "OperationError" ? "Nøkkelen passer ikke. Lim inn på nytt." : "Fikk ikke åpnet. Prøv igjen."); }
+  }
+  $("apne").addEventListener("click", () => { kStr = ($("k").value.match(/[A-Za-z0-9_-]{43}/) || [""])[0]; start(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && nokkel && Date.now() - lastet > 5 * 60000) vis().catch(() => {}); });
+  start();
+})();
+</script>
+</body>
+</html>
