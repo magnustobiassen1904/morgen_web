@@ -59,7 +59,8 @@
     const hass = {
       states: d.states,
       connection: { subscribeMessage: (cb, m) => { cb({ forecast: (d.varsel || {})[m.forecast_type] || [] }); return Promise.resolve(() => {}); } },
-      callWS: (m) => (m.type === "todo/item/list" ? Promise.resolve({ items: d.todo || [] }) : nei()),
+      callWS: (m) => (m.type === "todo/item/list" ? Promise.resolve({ items: d.todo || [] })
+        : m.type === "history/history_during_period" ? Promise.resolve(d.historikk || {}) : nei()),
       callService: nei,
     };
     if (!kortEl) {
